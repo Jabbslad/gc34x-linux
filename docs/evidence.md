@@ -1,6 +1,6 @@
 # What was measured, and what was not
 
-One physical GC34X and one MS-S1 MAX, Linux with the NVIDIA open kernel modules. The observations below are **from the staged diagnostic experiments**, not an end-to-end graphical boot using this packaged integration. All numbers are aggregates or relative times. No device serials, boot images, raw logs or user workloads are required to understand them.
+One physical GC34X and one MS-S1 MAX, Linux with the NVIDIA open kernel modules. The staged diagnostic experiments used a text console. A separate [headless graphical boot](#headless-graphical-boot) tested the packaged integration. All numbers are aggregates or relative times. No device serials, boot images, raw logs or user workloads are required to understand them.
 
 ## Failure signature
 
@@ -44,6 +44,21 @@ D2 had an instrumentation interruption between module loading and NVML measureme
 - **Five minutes, pinned transfers.** 9,554 synchronous 64 MiB round trips with sequence/page-specific stamps, every returned byte compared. **597.125 GiB per direction, zero mismatches.** 5.745 GB/s H2D and 6.154 GB/s D2H using synchronized copy times, excluding checking and pacing. Decimal GB/s; sequential directions, not simultaneous throughput. Both exceed theoretical PCIe Gen 3 ×4 capacity.
 - **Sustained compute stopped early.** The supervisor reached its conservative 75 °C cutoff about 15 s into the intended ten minutes of sustained BF16 work. Last progress: 4,408 GEMMs and 480 successful scalar checks. No completion record. The scheduled five-minute recovery phase did not run. This was the experiment's cutoff, not an NVIDIA thermal shutdown. No retry. ~31 s later: P8, 9.94 W, 53.62 °C.
 - **Link evidence until stop:** 18,284/18,284 stable Gen 4 ×4 observations; max gap 51.928 ms. No new observed AER flags, replay increases or Xids. Separate post-stop reads matched the baseline controls and error flags. NVIDIA's L0→Recovery count remained 3, not 3 new faults.
+
+## Headless graphical boot
+
+The packaged integration at [`6298cae`](https://github.com/Jabbslad/gc34x-linux/commit/6298cae44728a665364b79693975b7ce4adf305e) ran once via the Limine one-shot entry. No monitors were attached. This tested the boot sequence, not a graphics benchmark or a repeat of D4.
+
+| Stage | Observation |
+|---|---|
+| Resources | Detected the unassigned 32 GiB BAR1, selected 16 GiB, rediscovered only the dock branch and verified the assignments. |
+| Before NVIDIA binding | Link Control 2 changed from `0044` to `0064` on the port and `0005` to `0024` on the GPU. Both readbacks survived login. |
+| Port trace | 488/488 polls after rediscovery through initialization: both status reads `3044`, bridge CE/UE zero. Span 24.537 s; longest start-to-start interval 51.056 ms. No claim of coverage across device removal or beyond service exit. |
+| Service ordering | Initialization took ~31 s including the idle wait. It finished before Ollama and greetd started. The local Hyprland Wayland session was active with zero outputs, as intended. |
+| Delayed HDA | `snd_hda_intel` bound the NVIDIA audio function; ALSA listed it alongside two onboard devices. PipeWire and WirePlumber were active. |
+| After login | A separate three-sample idle check read 8.31, 8.31 and 8.91 W, all Adaptive P8 at 180/405 MHz, persistence enabled, Gen 4 ×4 and zero replays. The port and GPU showed no AER errors and the kernel journal showed no Xid at review. |
+
+The entry was then selected as the default. Only the default line changed; the original Omarchy entry remained selectable. This was **one** observed boot, not a second boot via that default. Physical display output, sound playback, inference, repeated boots, suspend/resume and hotplug were not tested by this trial. The diagnostic thermal stop still stands.
 
 ## Limits and sources
 

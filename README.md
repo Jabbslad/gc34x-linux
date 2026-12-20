@@ -2,7 +2,7 @@
 
 **A Linux boot-time workaround for a GPU falling off the PCIe bus on the Minisforum MS-S1 MAX and ASUS GC34X RTX 5090 Laptop GPU.** The goal is to keep the *internal* GPU link at PCIe Gen 4 ×4 while letting the GPU itself idle normally at P8.
 
-> **Experimental, one hardware combination.** The individual operations were exercised on hardware in a diagnostic text boot. The packaged **graphical startup path and delayed audio binding have not been tested on hardware**. An incorrect PCI write, a rescan or a failed driver load can hang the computer or remove a display. No hotplug, suspend or general-purpose eGPU support is claimed. Read [recovery](docs/recovery.md) first.
+> **Experimental, one hardware combination.** The packaged integration completed [one headless Omarchy graphical boot](docs/evidence.md#headless-graphical-boot) on the reference machine. Hyprland started, NVIDIA audio enumerated, and the GPU idled at Gen 4 ×4 in P8. This does not establish display output, audio playback or long-term stability. An incorrect PCI write, rescan or failed driver load can hang the computer or remove a display. No hotplug, suspend or general-purpose eGPU support is claimed. Read [recovery](docs/recovery.md) first.
 
 ## What failed
 
