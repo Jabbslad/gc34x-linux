@@ -46,7 +46,7 @@ case $1 in
     remove)
         if [[ -z $root ]]; then
             [[ " $(</proc/cmdline) " != *' gc34x.enable=1 '* ]] || fail 'return to an ordinary boot first'
-            [[ ! -e /var/lib/gc34x-boot ]] || fail 'run gc34x-boot undo first'
+            [[ ! -e /var/lib/gc34x-boot && ! -e /etc/limine-entry-tool.d/00-gc34x.conf ]] || fail 'run gc34x-boot undo first'
             if [[ -e /boot/limine.conf ]] && grep -Eq 'gc34x-gen4|gc34x\.enable=1' /boot/limine.conf; then fail 'remove the diagnostic entry first'; fi
         fi
         [[ -f $manifest && ! -L $manifest ]] || fail 'no installation manifest'

@@ -11,7 +11,13 @@ sudo gc34x-boot undo
 
 The helper clears only its own pending `LoaderEntryOneShot`. It will not replace another one-shot request. It restores the original menu only if the current file is byte-identical to the menu it staged or promoted. The backup directory is `/var/lib/gc34x-boot/` (root-only). After undo it is archived with a `saved-` suffix. **Do not post these files.** They include your original boot arguments.
 
-## If the desktop does not come up
+## Single-entry recovery
+
+If you explicitly used **single-entry integration**, the ordinary `linux-omarchy` entry itself now runs GC34X initialization. The separate-entry directions below no longer apply. If the host is responsive, use an independent console or onboard SSH, save any needed evidence, then run `sudo gc34x-boot status` and `sudo gc34x-boot undo`. With an unchanged menu and drop-in this restores the clean menu and removes the extra Limine arguments from future generation. It does not reset hardware; use a full cold power cycle as described below.
+
+If you cannot log in, use a keyboard and host-connected screen. With the dock unpowered, use Limine's one-time entry editor on **Omarchy → linux-omarchy** to remove only the appended suffix starting at `gc34x.enable=1` and ending at `systemd.wants=gc34x-init.service`. Leave all earlier arguments, including disk unlock, root and resume settings, intact. Boot that edited entry, then undo the persistent integration. If the menu has drifted or the editor is unavailable, use trusted rescue media. Compare the current ESP menu to `/var/lib/gc34x-boot/{original,native}` on the installed root, preserve newer entries and UKI hashes, and remove only the GC34X suffix and matching `/etc/limine-entry-tool.d/00-gc34x.conf`. Never restore an obsolete image hash over a newer kernel.
+
+## If the desktop does not come up (separate entry)
 
 1. If the machine is responsive, use the onboard management connection or another virtual terminal. `journalctl -b -u gc34x-init.service` shows the stage. Preserve `/run/gc34x/port.csv` and relevant kernel messages privately before reboot if safe. Do not interrogate a GPU already reported lost. Do not issue live link changes, reset, reload NVIDIA or retry the service.
 2. Shut down completely. With the host off, disconnect the dock's AC and Thunderbolt cable. Leave it unpowered for at least 60 seconds. A warm reboot may not reset PCIe policy or a wedged controller. If the host is frozen, physical recovery may be necessary and unsaved data can be lost.

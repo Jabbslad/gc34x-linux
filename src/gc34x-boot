@@ -6,6 +6,7 @@ export PATH=/usr/bin:/bin LC_ALL=C
 umask 077
 readonly id=gc34x-gen4 conf=/boot/limine.conf state=/var/lib/gc34x-boot
 readonly uki=/boot/EFI/Linux/omarchy_linux-omarchy.efi
+readonly dropin=/etc/limine-entry-tool.d/00-gc34x.conf
 readonly efi=/sys/firmware/efi/efivars
 readonly one=$efi/LoaderEntryOneShot-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
 readonly flags='gc34x.enable=1 systemd.mask=rog-xg-mobile-rebar.service module_blacklist=nouveau,nova_core,nova_drm modprobe.blacklist=nvidia,nvidia_modeset,nvidia_drm,nvidia_uvm,snd_hda_intel systemd.wants=gc34x-init.service'
@@ -60,7 +61,57 @@ platform() {
     cmp -s /boot/EFI/limine/limine_x64.efi /usr/share/limine/BOOTX64.EFI || fail 'different Limine EFI loader'
     [[ -f /etc/systemd/system/gc34x-init.service && -x /usr/local/lib/systemd/system-generators/gc34x-generator && -x /usr/local/sbin/gc34x ]] || fail 'install the integration first'
 }
-[[ $EUID == 0 && $# == 1 ]] || fail 'use as root: preview | once | status | promote | undo'
+ready() {
+    platform
+    [[ ! -e $one && $(</run/gc34x/ready) == "$(</proc/sys/kernel/random/boot_id)" ]] || fail 'no successful boot receipt'
+    [[ " $(</proc/cmdline) " == *' gc34x.enable=1 '* ]] || fail 'not the trial boot'
+    check_image "$conf"
+    systemctl is-active --quiet gc34x-init.service
+    systemctl is-active --quiet graphical.target
+    systemctl is-active --quiet greetd.service
+    /usr/local/sbin/gc34x verify
+}
+# The kernel-specific key replaces the inherited root arguments on this
+# Limine release. Only support the single-kernel default profile; verify the
+# tool's resolved command line without printing any encryption arguments.
+fragment() { printf 'KERNEL_CMDLINE[default]+=" %s"\n' "$flags"; }
+resolved() {
+    limine-entry-tool --get-cmdline linux-omarchy | tail -n 1 | awk '{
+        for (i=1;i<=NF;i++) {
+            if ($i=="systemd.tty.term.console=dumb" && console++) continue
+            printf "%s%s",sep,$i; sep=" "
+        }
+        print ""
+    }'
+}
+integrate() {
+    local base tmp
+    cmp -s "$state/default" "$conf" || fail 'need the unchanged promoted menu'
+    [[ ! -e $dropin && ! -L $dropin && ! -e $state/native ]] || fail 'native config already exists'
+    ready
+    render "$state/original" >/dev/null
+    # Require the original menu plus precisely the block produced by once.
+    { awk '/^default_entry: 2$/ {$0="default_entry: gc34x-gen4"} {print}' "$state/original"; render "$state/original"; } | cmp -s - "$conf" || fail 'unexpected trial block'
+    [[ $(grep -c '^  //' "$state/original") == 1 ]] || fail 'expected a single Omarchy kernel'
+    base=$(awk '/^  \/\/linux-omarchy$/ {leaf=1; next} leaf && /^[[:space:]]*\// {exit} leaf && /^  cmdline: / {print substr($0,12)}' "$state/original")
+    [[ "$base $flags" == "$(</proc/cmdline)" ]] || fail 'running arguments differ from proposed entry'
+    [[ $(resolved) == "$base" ]] || fail 'entry tool does not reproduce original arguments'
+    awk -v flags="$flags" '/^[[:space:]]*\// {leaf=($0=="  //linux-omarchy")} leaf && /^  cmdline: / {$0=$0 " " flags} {print}' "$state/original" >"$state/native"
+    sync -f "$state/native"
+    tmp=$(mktemp "${dropin%/*}/.gc34x-XXXXXXXX")
+    fragment >"$tmp"
+    chmod 0644 "$tmp"
+    mv -Tn -- "$tmp" "$dropin"
+    [[ ! -e $tmp ]] && fragment | cmp -s - "$dropin" || fail 'could not install drop-in; inspect before retrying'
+    sync -f "$dropin"
+    if [[ $(resolved) != "$(</proc/cmdline)" ]]; then
+        fragment | cmp -s - "$dropin" && rm -- "$dropin" "$state/native"
+        fail 'resolved kernel arguments differ from the tested boot'
+    fi
+    replace "$state/native" "$state/default"
+    echo 'Integrated into Omarchy -> linux-omarchy. No separate bypass entry. Undo before updates.'
+}
+[[ $EUID == 0 && $# == 1 ]] || fail 'use as root: preview | once | status | promote | integrate | undo'
 [[ -f $conf && ! -L $conf && -d $efi ]] && mountpoint -q /boot || fail 'ESP or EFI variables missing'
 exec 9>>/run/lock/boot-partition.lock
 flock -w 10 9 || fail 'boot partition is busy'
@@ -72,10 +123,14 @@ case $1 in
     status)
         printf 'Next selection: %s\n' "$(selected)"
         grep -E '^default_entry:|^/gc34x-gen4$' "$conf"
+        if [[ -e $state/native || -e $dropin ]]; then
+            cmp -s "$state/native" "$conf" && fragment | cmp -s - "$dropin" || fail 'integrated menu or drop-in changed; review before undo'
+            echo 'GC34X integrated: Omarchy -> linux-omarchy'
+        fi
         ;;
     once)
         platform
-        [[ ! -e $one && ! -e $state ]] || fail 'one-shot pending or already staged; inspect status'
+        [[ ! -e $one && ! -e $state && ! -e $dropin ]] || fail 'one-shot pending or already staged; inspect status'
         render "$conf" >/dev/null
         mkdir -m 700 "$state"
         cp -- "$conf" "$state/original"
@@ -92,22 +147,23 @@ case $1 in
         echo 'One desktop trial scheduled. Normal Omarchy is still the default.'
         ;;
     promote)
-        platform
         cmp -s "$state/trial" "$conf" || fail 'menu changed or no trial'
-        [[ ! -e $one && $(</run/gc34x/ready) == "$(</proc/sys/kernel/random/boot_id)" ]] || fail 'no successful boot receipt'
-        [[ " $(</proc/cmdline) " == *' gc34x.enable=1 '* ]] || fail 'not the trial boot'
-        check_image "$conf"
-        systemctl is-active --quiet gc34x-init.service
-        systemctl is-active --quiet graphical.target
-        systemctl is-active --quiet greetd.service
-        /usr/local/sbin/gc34x verify
+        ready
         replace "$state/default" "$state/trial"
         echo 'Opt-in entry is now the default. Undo before updating the kernel, driver or boot manager.'
         ;;
+    integrate) integrate ;;
     undo)
         if [[ $(selected) == "$id" ]]; then bootctl --esp-path=/boot set-oneshot ''; fi
         [[ $(selected) != "$id" ]] || fail 'could not clear the one-shot'
-        if cmp -s "$state/trial" "$conf"; then replace "$state/original" "$state/trial"
+        if [[ -e $state/native || -e $dropin || -L $dropin ]]; then
+            [[ -f $state/native && ! -L $dropin ]] || fail 'unknown integrated configuration'
+            if [[ -e $dropin ]]; then fragment | cmp -s - "$dropin" || fail 'drop-in was edited; refusing to remove it'; fi
+            if cmp -s "$state/native" "$conf"; then replace "$state/original" "$state/native"
+            elif cmp -s "$state/default" "$conf"; then replace "$state/original" "$state/default"
+            elif ! cmp -s "$state/original" "$conf"; then fail 'menu changed; refusing to overwrite newer entries'; fi
+            if [[ -e $dropin ]]; then rm -- "$dropin"; sync -f "${dropin%/*}"; fi
+        elif cmp -s "$state/trial" "$conf"; then replace "$state/original" "$state/trial"
         elif cmp -s "$state/default" "$conf"; then replace "$state/original" "$state/default"
         elif grep -Eiq 'gc34x-gen4|gc34x\.enable=' "$conf"; then
             fail 'menu edited elsewhere: refusing to overwrite newer entries; see recovery guide'

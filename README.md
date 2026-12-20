@@ -71,7 +71,7 @@ In the experimental entry the sequence is:
 3. Set Target Link Speed and Hardware Autonomous Speed Disable (HASD) on the dock port and GPU, **before** NVIDIA binds. Verify each readback with a bounded 50 ms bridge observer.
 4. Load stock modules, provision the usual device nodes, enable persistence, then load HDA and recheck. Confirm Adaptive P8 before allowing dependent services to proceed. No post-bind policy writes or automatic retries.
 
-If the service fails, the experimental desktop may not start. The normal entry is the recovery route, **not** a live attempt to undo a partially configured link.
+If the service fails, the experimental desktop may not start. For a separate trial or promoted entry, the ordinary Omarchy entry is the recovery route. The optional [single-entry mode](docs/integration.md#single-entry-mode) instead puts the same flags on `linux-omarchy` and removes the separate entry. In that mode **there is no ordinary unmodified menu entry**. Read the [single-entry recovery instructions](docs/recovery.md#single-entry-recovery) first. Never try to undo a partially configured link live.
 
 ## Scope and credit
 

@@ -82,3 +82,11 @@ sudo /usr/local/lib/gc34x/idle-check   # at genuine idle, only on a responsive G
 ## Optional default
 
 Only if the one-shot boot **and your own desktop validation** succeeded, `sudo gc34x-boot promote` can make `gc34x-gen4` the Limine default. It requires the unchanged staged menu, same-boot readiness receipt, active service, graphical target, greetd and a fresh `gc34x verify`. It leaves the original entry selectable. This is not part of install or `once`. There is no boot counting or automatic rollback after promotion. **Undo before kernel, driver, firmware or bootloader updates**: the copied entry has a pinned UKI hash and the profile deliberately rejects unknown versions. If unattended recovery matters, do not promote.
+
+## Single-entry mode
+
+Only after a successful trial and promotion, a single-kernel installation with independent recovery can optionally use `sudo gc34x-boot integrate`. This **removes the separate GC34X entry and the normal no-workaround bypass**. It does not reboot. Read [single-entry recovery](recovery.md#single-entry-recovery) first.
+
+- The adapter checks the successful boot receipt, verifies that the current menu is exactly the promoted menu and requires the normal kernel's arguments plus the five opt-in arguments to match the running command line. It restores the original numeric default (2) and changes only the command line under **Omarchy → linux-omarchy**. Existing snapshot and non-Linux entries are not rewritten.
+- To retain the flags when Limine regenerates the entry, it adds `/etc/limine-entry-tool.d/00-gc34x.conf` to the default command-line profile. The kernel-specific key **replaces** inherited root arguments on this version. Any future kernel using that default profile also inherits the flags: **undo before installing another kernel or updating the kernel, NVIDIA driver, firmware or bootloader**. Version gates still apply.
+- Check `sudo gc34x-boot status` and the menu tree. A matching command line or synthetic test is not a new successful boot. Recheck initialization on the next normal startup. Use `sudo gc34x-boot undo` to restore the saved unmodified menu and remove the matching drop-in. If the menu or drop-in has changed the tool refuses to overwrite external changes.
