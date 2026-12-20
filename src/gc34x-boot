@@ -1,0 +1,119 @@
+#!/usr/bin/bash -p
+# Adapter for the reviewed Omarchy Limine layout. Never flashes firmware,
+# edits the UKI, rewrites another OS entry, or reboots the machine.
+set -euo pipefail
+export PATH=/usr/bin:/bin LC_ALL=C
+umask 077
+readonly id=gc34x-gen4 conf=/boot/limine.conf state=/var/lib/gc34x-boot
+readonly uki=/boot/EFI/Linux/omarchy_linux-omarchy.efi
+readonly efi=/sys/firmware/efi/efivars
+readonly one=$efi/LoaderEntryOneShot-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+readonly flags='gc34x.enable=1 systemd.mask=rog-xg-mobile-rebar.service module_blacklist=nouveau,nova_core,nova_drm modprobe.blacklist=nvidia,nvidia_modeset,nvidia_drm,nvidia_uvm,snd_hda_intel systemd.wants=gc34x-init.service'
+fail() { echo "STOP: $*" >&2; exit 1; }
+selected() {
+    if [[ -e $one ]]; then tail -c +5 "$one" | iconv -f UTF-16LE -t UTF-8 | tr -d '\000'; fi
+}
+check_image() {
+    local src=$1 hash
+    hash=$(b2sum "$uki" | awk '{print $1}')
+    [[ $hash =~ ^[a-f0-9]{128}$ ]] || fail 'could not verify UKI'
+    grep -Fqx "  path: boot():/EFI/Linux/omarchy_linux-omarchy.efi#$hash" "$src" || fail 'UKI hash mismatch'
+}
+render() {
+    local src=$1 path args current opt
+    [[ $(grep -c '^  //linux-omarchy$' "$src") == 1 ]] || fail 'ambiguous Omarchy entry'
+    [[ $(grep -ci '^default_entry:' "$src") == 1 ]] && grep -qx 'default_entry: 2' "$src" || fail 'unexpected default'
+    if grep -Eiq 'gc34x-gen4|gc34x\.enable=|^remember_last_entry:[[:space:]]*yes' "$src"; then fail 'already staged or sticky boot enabled'; fi
+    check_image "$src"
+    # Scope parsing to this leaf. Other entries (including diagnostics) may
+    # have a cmdline of their own at the same indentation level.
+    local leaf
+    leaf=$(awk '/^  \/\/linux-omarchy$/ {found=1; next} found && /^[[:space:]]*\// {exit} found' "$src")
+    [[ $(grep -c '^  cmdline: ' <<<"$leaf") == 1 && $(grep -c '^  path: ' <<<"$leaf") == 1 ]] || fail 'ambiguous kernel arguments'
+    grep -qx '  protocol: efi' <<<"$leaf" || fail 'not an EFI kernel'
+    path=$(awk '/^  path: / {print $2}' <<<"$leaf")
+    [[ $path == "boot():/EFI/Linux/omarchy_linux-omarchy.efi#$(b2sum "$uki" | awk '{print $1}')" ]] || fail 'unrecognized UKI'
+    args=$(awk '/^  cmdline: / {print substr($0,12)}' <<<"$leaf")
+    current=$(</proc/cmdline)
+    [[ -n $args && ( $current == "$args" || $current == "$args "* ) ]] || fail 'normal entry is not the base of this boot'
+    [[ $args != *'systemd.unit='* && $args != *'module_blacklist='* && $args != *'modprobe.blacklist='* && $args != *' -- '* ]] || fail 'conflicting boot arguments'
+    for opt in pcie_port_pm=off pcie_aspm.policy=performance thunderbolt.clx=0 iommu=pt; do
+        [[ " $args " == *" $opt "* ]] || fail "missing reference option: $opt"
+    done
+    (( ${#args} + ${#flags} + 1 < 1024 )) || fail 'command line too long'
+    printf '\n# BEGIN gc34x-gen4\n/%s\n  comment: Experimental GC34X desktop - choose normal Omarchy to bypass\n  protocol: efi\n  path: %s\n  cmdline: %s %s\n# END gc34x-gen4\n' "$id" "$path" "$args" "$flags"
+}
+replace() {
+    local src=$1 previous=$2 tmp
+    tmp=$(mktemp /boot/.gc34x-XXXXXXXX)
+    if ! cp -- "$src" "$tmp" || ! cmp -s "$src" "$tmp" || ! sync -f "$tmp" || ! cmp -s "$previous" "$conf"; then
+        rm -f -- "$tmp"
+        fail 'boot menu changed or could not stage write'
+    fi
+    mv -T -- "$tmp" "$conf"
+    sync -f "$conf"
+    cmp -s "$src" "$conf" || fail 'boot menu verification failed'
+}
+platform() {
+    [[ $(</sys/class/dmi/id/board_name) == SHWSA && $(</sys/class/dmi/id/bios_version) == 1.13 ]] || fail 'unexpected hardware'
+    [[ $(uname -r) == 7.3.6-17-omarchy && $(modinfo -F version nvidia) == 620.85.02 ]] || fail 'unreviewed kernel or NVIDIA version'
+    cmp -s /boot/EFI/limine/limine_x64.efi /usr/share/limine/BOOTX64.EFI || fail 'different Limine EFI loader'
+    [[ -f /etc/systemd/system/gc34x-init.service && -x /usr/local/lib/systemd/system-generators/gc34x-generator && -x /usr/local/sbin/gc34x ]] || fail 'install the integration first'
+}
+[[ $EUID == 0 && $# == 1 ]] || fail 'use as root: preview | once | status | promote | undo'
+[[ -f $conf && ! -L $conf && -d $efi ]] && mountpoint -q /boot || fail 'ESP or EFI variables missing'
+exec 9>>/run/lock/boot-partition.lock
+flock -w 10 9 || fail 'boot partition is busy'
+case $1 in
+    preview)
+        render "$conf" | awk '/^\// {print} /^  cmdline: / {print "Proposed command line length:", length($0)-11}'
+        printf 'Additional arguments only: %s\n' "$flags"
+        ;;
+    status)
+        printf 'Next selection: %s\n' "$(selected)"
+        grep -E '^default_entry:|^/gc34x-gen4$' "$conf"
+        ;;
+    once)
+        platform
+        [[ ! -e $one && ! -e $state ]] || fail 'one-shot pending or already staged; inspect status'
+        render "$conf" >/dev/null
+        mkdir -m 700 "$state"
+        cp -- "$conf" "$state/original"
+        cp -- "$state/original" "$state/trial"
+        render "$state/original" >>"$state/trial"
+        awk '/^default_entry: 2$/ {$0="default_entry: gc34x-gen4"} {print}' "$state/trial" >"$state/default"
+        sync -f "$state"
+        replace "$state/trial" "$state/original"
+        if [[ -e $one ]] || ! bootctl --esp-path=/boot set-oneshot "$id" || [[ $(selected) != "$id" ]]; then
+            if [[ $(selected) == "$id" ]]; then bootctl --esp-path=/boot set-oneshot ''; fi
+            replace "$state/original" "$state/trial"
+            fail 'one-shot not verified; menu restored. Use undo to archive this attempt.'
+        fi
+        echo 'One desktop trial scheduled. Normal Omarchy is still the default.'
+        ;;
+    promote)
+        platform
+        cmp -s "$state/trial" "$conf" || fail 'menu changed or no trial'
+        [[ ! -e $one && $(</run/gc34x/ready) == "$(</proc/sys/kernel/random/boot_id)" ]] || fail 'no successful boot receipt'
+        [[ " $(</proc/cmdline) " == *' gc34x.enable=1 '* ]] || fail 'not the trial boot'
+        check_image "$conf"
+        systemctl is-active --quiet gc34x-init.service
+        systemctl is-active --quiet graphical.target
+        systemctl is-active --quiet greetd.service
+        /usr/local/sbin/gc34x verify
+        replace "$state/default" "$state/trial"
+        echo 'Opt-in entry is now the default. Undo before updating the kernel, driver or boot manager.'
+        ;;
+    undo)
+        if [[ $(selected) == "$id" ]]; then bootctl --esp-path=/boot set-oneshot ''; fi
+        [[ $(selected) != "$id" ]] || fail 'could not clear the one-shot'
+        if cmp -s "$state/trial" "$conf"; then replace "$state/original" "$state/trial"
+        elif cmp -s "$state/default" "$conf"; then replace "$state/original" "$state/default"
+        elif grep -Eiq 'gc34x-gen4|gc34x\.enable=' "$conf"; then
+            fail 'menu edited elsewhere: refusing to overwrite newer entries; see recovery guide'
+        fi
+        if [[ -d $state ]]; then mv -T "$state" "$state.saved-$(date -u +%s%N)"; fi
+        echo 'Not scheduled. Running hardware is unchanged. Use a full cold power cycle.'
+        ;;
+    *) fail 'use preview | once | status | promote | undo' ;;
+esac

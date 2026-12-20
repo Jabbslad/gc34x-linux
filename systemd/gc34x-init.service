@@ -1,0 +1,32 @@
+[Unit]
+Description=ASUS GC34X pre-bind resource and Gen 4 policy (experimental)
+ConditionKernelCommandLine=gc34x.enable=1
+RefuseManualStart=yes
+After=systemd-udev-trigger.service systemd-journald.service bolt.service
+Before=display-manager.service greetd.service ollama.service nvidia-persistenced.service nvidia-powerd.service systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gc34x boot
+RemainAfterExit=yes
+RuntimeDirectory=gc34x
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+TimeoutStartSec=110
+TimeoutStopSec=5
+KillMode=control-group
+Restart=no
+# Needs host /dev, sysfs writes and explicit stock module loading.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run
+ReadOnlyPaths=/boot
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

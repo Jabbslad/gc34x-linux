@@ -1,0 +1,364 @@
+#!/usr/bin/bash -p
+# Experimental single-machine profile. `status` and `verify` never write PCI config.
+set -euo pipefail
+export PATH=/usr/bin:/bin LC_ALL=C
+umask 077
+readonly pci=/sys/bus/pci/devices tb=/sys/bus/thunderbolt/devices/0-3
+readonly host=0000:66:00.0 port=0000:67:03.0 hub=0000:94:00.0
+readonly bridge=0000:95:00.0 gpu=0000:96:00.0 audio=0000:96:00.1
+readonly root=/sys/devices/pci0000:00/0000:00:03.2/$host bus=/sys/class/pci_bus/0000:67
+readonly lib=/usr/local/lib/gc34x run=/run/gc34x
+readonly driver_version=620.85.02
+observer=''
+override='(null)'
+phase=inspection
+stop() { printf 'STOP [%s]: %s\n' "$phase" "$*" >&2; exit 1; }
+expect() { [[ -r $1 && $(<"$1") == "$2" ]] || stop "unexpected or missing $1"; }
+need() { [[ " $(</proc/cmdline) " == *" $1 "* ]] || stop "missing boot option: $1"; }
+reg() {
+    local value
+    value=$(setpci -A linux-sysfs -s "$1" "$2") || stop "cannot read $1 $2"
+    [[ $value =~ ^([0-9a-f]{4}|[0-9a-f]{8})$ && $value != ffff && $value != ffffffff ]] || stop "bad read: $1 $2"
+    printf '%s' "$value"
+}
+match() { [[ $(reg "$1" "$2") == "$3" ]] || stop "$1 $2 expected $3"; }
+
+# All addresses are assertions, not a way of discovering a write target. Never
+# just select the first NVIDIA card, first dock or first identical bridge.
+identity() {
+    local d path devices
+    expect /sys/class/dmi/id/product_name 'MS-S1 MAX'
+    expect /sys/class/dmi/id/board_name SHWSA
+    expect /sys/class/dmi/id/bios_version 1.13
+    expect "$tb/device_name" GC34X
+    expect "$tb/authorized" 1
+    expect "$tb/vendor" 0x31
+    expect "$tb/device" 0x704d
+    expect "$tb/nvm_version" 59.c2
+    expect /sys/bus/thunderbolt/devices/0-0/nvm_version 61.83
+    for d in rx tx; do expect "$tb/${d}_speed" '40.0 Gb/s'; expect "$tb/${d}_lanes" 2; done
+    [[ $(readlink -e "$bus") == "$root/pci_bus/0000:67" ]] || stop 'unexpected host bus'
+    [[ $(readlink -e "$pci/$port") == "$root/$port" ]] || stop 'unexpected host port'
+    path=$root/$port/$hub/$bridge
+    for d in "$gpu" "$audio"; do
+        [[ $(readlink -e "$pci/$d") == "$path/$d" ]] || stop "unexpected path: $d"
+    done
+    # Match complete PCI addresses only, not Linux :pcie210/:pcie204 services.
+    devices=$(find "$root/$port" -mindepth 1 -type d -name '????:??:??.?' -printf '%f\n' | sort)
+    [[ $devices == "$(printf '%s\n' "$hub" 0000:95:0{0,1,2,3}.0 "$gpu" "$audio")" ]] || stop 'unexpected devices in dock subtree'
+    for d in "$hub" 0000:95:0{0,1,2,3}.0; do
+        expect "$pci/$d/vendor" 0x8086; expect "$pci/$d/device" 0x5786; expect "$pci/$d/revision" 0x85
+    done
+    expect "$pci/$gpu/vendor" 0x10de
+    expect "$pci/$gpu/device" 0x2c18
+    expect "$pci/$gpu/subsystem_vendor" 0x1043
+    expect "$pci/$gpu/subsystem_device" 0x225b
+    expect "$pci/$gpu/revision" 0xa1
+    match "$host" 0.l 57808086; match "$port" 0.l 57808086
+    match "$bridge" 0.l 57868086; match "$gpu" 0.l 2c1810de; match "$audio" 0.l 22e910de
+}
+
+# Read-only inventory: intentionally usable outside the boot service. Do not
+# wake a GPU with NVML just to print a report. A bound driver is not readiness.
+status() {
+    local d owner
+    identity
+    for d in "$bridge" "$gpu" "$audio"; do
+        owner=unbound
+        if [[ -L $pci/$d/driver ]]; then owner=$(basename "$(readlink -e "$pci/$d/driver")"); fi
+        printf '%s driver=%s\n' "$d" "$owner"
+        printf '  LinkStatus LinkControl2 UE CE (hex):\n'
+        setpci -A linux-sysfs -s "$d" CAP_EXP+12.w CAP_EXP+30.w ECAP_AER+4.l ECAP_AER+10.l | awk '{printf " %s",$1} END{print ""}'
+    done
+    awk 'NR==1 || NR==2 || NR==4 || NR==6 {print "  GPU BAR" NR-1, $1, $2}' "$pci/$gpu/resource"
+    if [[ -f $run/ready ]]; then echo 'Boot checks completed earlier this boot.'; fi
+}
+
+journal_clean() {
+    journalctl -k -b --no-pager -o cat | awk -v pre="$1" '
+        /^Linux version / {seen=1}
+        /^([Kk]ernel )?[Cc]ommand line:/ {next}
+        /NVRM: Xid|PCIe Bus Error|DPC: containment|AMD-Vi: Event/ {bad=1}
+        pre && /NVRM:|^nvidia[:_ -]/ {bad=1}
+        END {exit (!seen || bad)}' || stop 'kernel fault, missing boot history or early driver load'
+}
+
+unbound() {
+    local d m cmd
+    for m in nvidia nvidia_drm nvidia_uvm nvidia_modeset nouveau nova_core nova_drm snd_hda_intel; do
+        [[ ! -e /sys/module/$m ]] || stop "$m already loaded"
+    done
+    [[ ! -e /dev/nvidia0 && ! -e /dev/nvidiactl ]] || stop 'NVIDIA device files exist'
+    expect "$pci/$gpu/boot_vga" 0
+    for d in "$gpu" "$audio"; do
+        [[ ! -L $pci/$d/driver ]] || stop "$d is bound"
+        expect "$pci/$d/enable" 0
+        expect "$pci/$d/power_state" D0
+        cmd=$(reg "$d" COMMAND.w)
+        (( (16#$cmd & 7) == 0 )) || stop "decoding or bus mastering on $d"
+    done
+    expect "$pci/$gpu/driver_override" "$override"
+    expect "$pci/$audio/driver_override" '(null)'
+}
+
+link() {
+    local v
+    v=$(reg "$bridge" CAP_EXP+12.w)
+    (( (16#$v & 0x2bff) == 0x2044 )) || stop "bridge not at active Gen4 x4: $v"
+    v=$(reg "$gpu" CAP_EXP+12.w)
+    (( (16#$v & 0x0bff) == 0x0044 )) || stop "GPU not stable Gen4 x4: $v"
+}
+
+# The *only* pre-existing CE allowed away from the immediate bridge is
+# masked Advisory Non-Fatal, observed during enumeration. Never clear bits.
+errors() {
+    local d ce mask state
+    for d in "$host" "$port" "$hub" "$bridge" "$gpu" "$audio"; do
+        match "$d" ECAP_AER+4.l 00000000
+        ce=$(reg "$d" ECAP_AER+10.l)
+        mask=$(reg "$d" ECAP_AER+14.l)
+        if [[ $d == "$bridge" || ( $d == "$gpu" && $1 == bound ) ]]; then
+            [[ $ce == 00000000 ]] || stop "$d CE=$ce"
+        else
+            [[ $ce == 00000000 || $ce == 00002000 ]] && (( (16#$mask & 0x2000) != 0 )) || stop "unexpected CE/mask on $d"
+        fi
+        state=$(reg "$d" CAP_EXP+a.w)
+        (( (16#$state & 0x26) == 0 )) || stop "fatal, nonfatal or pending transactions on $d"
+    done
+    for d in "$bridge" "$gpu"; do
+        match "$d" ECAP_SECPCI+8.l 00000000
+        match "$d" CAP_EXP+32.w 001e
+    done
+}
+
+# Resource indices 13/14/15 are the I/O, memory and prefetchable apertures
+# in this Linux profile. Size must match, be naturally aligned and decode
+# through every upstream bridge. Also compare with the raw BAR addresses.
+assigned() {
+    local d=$1 n=$2 size=$3 win=$4 low=$5 high=${6:-} s e flags lo hi parent addr mask=0xfffffff0
+    read -r s e flags <<<"$(awk -v n="$n" 'NR==n+1 {print;exit}' "$pci/$d/resource")"
+    [[ $s =~ ^0x[0-9a-f]+$ && $e =~ ^0x[0-9a-f]+$ && $flags =~ ^0x[0-9a-f]+$ ]] || stop 'invalid resource format'
+    (( s > 0 && e-s+1 == size && s%size == 0 && flags != 0 )) || stop "invalid BAR$n on $d"
+    if [[ $win == 13 ]]; then mask=0xfffffffc; fi
+    lo=$(reg "$d" "$low"); addr=$((16#$lo & mask))
+    if [[ -n $high ]]; then hi=$(reg "$d" "$high"); addr=$((addr + (16#$hi << 32))); fi
+    (( addr == s )) || stop "address mismatch BAR$n on $d"
+    for parent in 0000:00:03.2 "$host" "$port" "$hub" "$bridge"; do
+        read -r lo hi flags <<<"$(awk -v n="$win" 'NR==n+1 {print;exit}' "$pci/$parent/resource")"
+        (( lo > 0 && hi >= e && lo <= s && flags != 0 )) || stop "BAR$n outside $parent aperture"
+    done
+}
+
+bars() {
+    match "$gpu" 13c.l 00000e21
+    assigned "$gpu" 0 67108864 14 10.l
+    assigned "$gpu" 1 17179869184 15 14.l 18.l
+    assigned "$gpu" 3 33554432 15 1c.l 20.l
+    assigned "$gpu" 5 128 13 24.l
+    assigned "$audio" 0 16384 14 10.l
+}
+
+classify() {
+    match "$gpu" 134.l 14c10015
+    match "$gpu" 138.l 000ffc00
+    case $(reg "$gpu" 13c.l) in
+        00000e21) bars; resource_state=assigned ;;
+        00000f21)
+            expect "$pci/$gpu/resource1_resize" 000000000000ffc0
+            [[ $(stat -c %s "$pci/$gpu/resource1") == 34359738368 ]] || stop 'not a 32 GiB BAR1'
+            awk 'NR==2 || NR==4 || NR==6 {for(i=1;i<=3;i++) if($i !~ /^0x0+$/) bad=1; n++} END {exit (bad || n!=3)}' "$pci/$gpu/resource" || stop 'not the unassigned BAR layout'
+            match "$gpu" 14.l 0000000c; match "$gpu" 18.l 00000000
+            match "$gpu" 1c.l 0000000c; match "$gpu" 20.l 00000000; match "$gpu" 24.l 00000001
+            assigned "$gpu" 0 67108864 14 10.l
+            assigned "$audio" 0 16384 14 10.l
+            resource_state=unassigned ;;
+        *) stop 'unrecognized ReBAR layout' ;;
+    esac
+}
+
+preflight() {
+    local u alias load m
+    need gc34x.enable=1
+    [[ $(uname -r) == 7.3.6-17-omarchy ]] || stop 'unreviewed kernel'
+    need systemd.wants=gc34x-init.service
+    need systemd.mask=rog-xg-mobile-rebar.service
+    need module_blacklist=nouveau,nova_core,nova_drm
+    need modprobe.blacklist=nvidia,nvidia_modeset,nvidia_drm,nvidia_uvm,snd_hda_intel
+    need pcie_port_pm=off; need pcie_aspm.policy=performance; need thunderbolt.clx=0
+    need iommu=pt
+    [[ $(systemctl show --value --property=LoadState rog-xg-mobile-rebar.service) == masked ]] || stop 'legacy initializer not masked'
+    for u in graphical.target greetd.service ollama.service nvidia-persistenced.service nvidia-powerd.service; do
+        [[ $(systemctl show --value --property=ActiveState "$u") == inactive ]] || stop "$u not inactive"
+    done
+    [[ $(basename "$(readlink -e "$pci/0000:be:00.0/driver")") == amdgpu ]] || stop 'no independent AMD driver'
+    journal_clean 1
+    identity; unbound; link; errors pre
+    # Do not silently drop the other half of the integration (the client gates).
+    for u in greetd ollama nvidia-persistenced nvidia-powerd; do
+        grep -qx 'Requires=gc34x-init.service' "/run/systemd/generator.early/$u.service.d/80-gc34x.conf" || stop 'client gate missing'
+    done
+    for m in nvidia nvidia_modeset nvidia_uvm nvidia_drm; do
+        [[ $(modinfo -F version "$m") == "$driver_version" ]] || stop "unreviewed $m version"
+    done
+    for u in "$gpu" "$audio"; do
+        alias=$(<"$pci/$u/modalias")
+        [[ $alias == pci:v000010DE* ]] || stop 'unexpected modalias'
+        load=$(modprobe --dry-run --use-blacklist --verbose "$alias") || stop 'cannot check blacklists'
+        [[ -z $load ]] || stop "automatic driver load possible: $u"
+    done
+    match "$bridge" CAP_EXP+30.w 0044; match "$gpu" CAP_EXP+30.w 0005
+    classify
+    printf 'Preflight OK: Gen 4 x4, BAR layout: %s\n' "$resource_state"
+}
+
+hold() {
+    override=gc34x_pending
+    printf '%s\n' "$override" >"$pci/$gpu/driver_override"
+    unbound
+}
+release() {
+    printf '\n' >"$pci/$gpu/driver_override"
+    override=$(<"$pci/$gpu/driver_override")
+    [[ -z $override || $override == '(null)' ]] || stop 'driver override not released'
+    unbound
+}
+
+rediscover() {
+    phase=BAR1
+    [[ -w $pci/$port/remove && -w $bus/rescan ]] || stop 'port rediscovery unavailable'
+    hold; preflight
+    [[ $resource_state == unassigned ]] || stop 'resource state changed'
+    echo 'BAR1: unassigned 32 GiB -> 16 GiB; rediscovering only the dock branch'
+    setpci -A linux-sysfs -s "$gpu" 13d.b=0e:3f
+    match "$gpu" 13c.l 00000e21
+    identity; unbound; link; errors pre
+    printf '1\n' >"$pci/$port/remove"
+    sleep 1
+    [[ ! -e $pci/$port && ! -e $pci/$gpu && ! -e $pci/$audio ]] || stop 'incomplete removal'
+    [[ ! -e /sys/module/nvidia && ! -e /sys/module/snd_hda_intel ]] || stop 'driver appeared'
+    printf '1\n' >"$bus/rescan"
+    sleep 2
+    udevadm settle --timeout=10
+    override='(null)'  # new device object
+    preflight
+    [[ $resource_state == assigned ]] || stop 'rediscovery did not allocate the BARs'
+}
+
+coverage() {
+    local last now
+    kill -0 "$observer" || stop 'observer exited'
+    last=$(awk -F, 'NR==1 {if ($0 !~ /^# 0000:95:00[.]0,/) bad=1; next}
+        NR==2 {if ($1!="utc_start_us") bad=1; next}
+        NF!=7 || $4!="3044" || $7!="3044" || $5!="00000000" || $6!="00000000" {bad=1}
+        NR>3 && ($2<=prev || $2-prev>250000) {bad=1}
+        {prev=$2; wall=$1}
+        END {if (bad || NR<22) exit 1; print wall}' "$run/port.csv") || stop 'Gen 4 trace fault or gap'
+    now=${EPOCHREALTIME/./}
+    [[ $last =~ ^[0-9]{16}$ ]] && (( now>=last && now-last<=250000 )) || stop 'stale trace'
+}
+
+policy() {
+    local d old wanted
+    phase=policy
+    printf 'Original port/GPU Link Control 2: 0044 / 0005\n' >"$run/original"
+    "$lib/port-watch" "$bridge" >"$run/port.csv" &
+    observer=$!
+    sleep 2
+    coverage; preflight; hold
+    for d in "$bridge" "$gpu"; do
+        if [[ $d == "$bridge" ]]; then old=0044; wanted=0064; else old=0005; wanted=0024; fi
+        identity; bars; errors pre; unbound; link
+        match "$d" CAP_EXP+30.w "$old"
+        if [[ $d == "$gpu" ]]; then match "$bridge" CAP_EXP+30.w 0064; fi
+        coverage
+        # Only Target Link Speed and Hardware Autonomous Speed Disable.
+        # Never write Link Control's Retrain bit or any AER register.
+        setpci -A linux-sysfs -s "$d" CAP_EXP+30.w=0024:002f
+        match "$d" CAP_EXP+30.w "$wanted"
+        printf '%s Link Control 2: %s -> %s\n' "$d" "$old" "$wanted"
+        coverage; link
+    done
+    sleep 2
+    coverage; identity; bars; errors pre; unbound; link
+    match "$bridge" CAP_EXP+30.w 0064; match "$gpu" CAP_EXP+30.w 0024
+    release
+}
+
+postcheck() {
+    journal_clean 0
+    identity; link; errors bound; bars
+    [[ $(readlink -e "$pci/$gpu/driver") == /sys/bus/pci/drivers/nvidia ]] || stop 'not bound to NVIDIA'
+    match "$bridge" CAP_EXP+30.w 0064; match "$gpu" CAP_EXP+30.w 0024
+    echo 'Gen 4 x4 verified, both controls intact, error status within profile.'
+}
+
+load_driver() {
+    local m
+    phase=driver
+    journal_clean 1; unbound; coverage
+    for m in nvidia nvidia_modeset nvidia_uvm nvidia_drm; do
+        coverage
+        if [[ ! -d /sys/module/$m ]]; then timeout -k 2 15 modprobe "$m"; fi
+        [[ -d /sys/module/$m ]] || stop "missing $m"
+        coverage; postcheck
+    done
+    udevadm settle --timeout=10
+    coverage
+    if [[ ! -c /dev/nvidia0 || ! -c /dev/nvidiactl ]]; then timeout -k 2 5 nvidia-modprobe -c 0 -c 255; fi
+    if [[ ! -c /dev/nvidia-uvm ]]; then timeout -k 2 5 nvidia-modprobe -u -c 0; fi
+    [[ -c /dev/nvidia0 && -c /dev/nvidiactl && -c /dev/nvidia-uvm ]] || stop 'missing NVIDIA character devices'
+    coverage; postcheck
+    timeout -k 2 6 nvidia-smi -i "$gpu" -pm 1
+    coverage; postcheck
+    # HDA alias matching was delayed for this boot, not permanently blocked.
+    # This part needs testing on the graphical boot; do not assume P8 persists.
+    phase=audio
+    timeout -k 2 10 modprobe snd_hda_intel
+    udevadm settle --timeout=10
+    coverage; postcheck
+    phase=settle
+    sleep 15
+    coverage; postcheck
+    timeout -k 2 5 "$lib/idle-check"
+    coverage; postcheck
+}
+
+finish() {
+    local rc=$?
+    trap - EXIT
+    if [[ -n $observer ]]; then kill "$observer" 2>/dev/null || true; wait "$observer" || true; fi
+    if (( rc )); then echo "Stopped at $phase. No retry or live rollback; use the normal boot after cold recovery." >&2; fi
+    exit "$rc"
+}
+
+boot_init() {
+    local n
+    phase=admission
+    need gc34x.enable=1
+    [[ -n ${INVOCATION_ID:-} && -d $run && $(stat -c %u:%a "$run") == 0:700 ]] || stop 'requires the boot unit'
+    [[ $(stat -c %u:%a "$lib/port-watch") == 0:755 && $(stat -c %u:%a "$lib/idle-check") == 0:755 ]] || stop 'untrusted helper'
+    exec 9>/run/rog-xg-mobile-init.lock
+    flock -n 9 || stop 'another initializer is active'
+    mkdir -m 700 "$run/attempt" || stop 'already attempted this boot'
+    trap finish EXIT
+    for n in {1..40}; do
+        if [[ -d $pci/$gpu && -d $pci/$audio && -L $pci/0000:be:00.0/driver ]]; then break; fi
+        sleep .5
+    done
+    udevadm settle --timeout=10
+    preflight
+    if [[ $resource_state == unassigned ]]; then rediscover; fi
+    policy
+    load_driver
+    printf '%s\n' "$(</proc/sys/kernel/random/boot_id)" >"$run/ready"
+    echo 'GC34X ready. Recheck idle state after desktop startup.'
+}
+
+[[ $EUID == 0 ]] || stop 'run as root for extended PCI configuration reads'
+case ${1:-status} in
+    status) status ;;
+    verify) postcheck ;;
+    check) preflight ;;
+    boot) boot_init ;;
+    *) stop 'usage: gc34x [status|verify|check]; boot is reserved for systemd' ;;
+esac

@@ -1,0 +1,10 @@
+/build/
+/.pi/
+*.log
+*.csv
+*.jsonl
+*.tar*
+*.efi
+*.bin
+*.conf
+.env*

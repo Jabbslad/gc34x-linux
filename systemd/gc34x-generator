@@ -1,0 +1,13 @@
+#!/usr/bin/bash -p
+# systemd generator: no sysfs access, no persistent drop-ins, no shell eval.
+# Only gate known clients for the explicitly selected host boot.
+set -euo pipefail
+export PATH=/usr/bin:/bin LC_ALL=C
+[[ ! -e /etc/initrd-release && -r /proc/cmdline ]] || exit 0
+[[ " $(</proc/cmdline) " == *' gc34x.enable=1 '* ]] || exit 0
+[[ $# == 3 && -n $2 ]] || exit 1
+for unit in display-manager greetd ollama nvidia-persistenced nvidia-powerd; do
+    dir="$2/$unit.service.d"
+    mkdir -p "$dir"
+    printf '[Unit]\nRequires=gc34x-init.service\nAfter=gc34x-init.service\n' >"$dir/80-gc34x.conf"
+done
