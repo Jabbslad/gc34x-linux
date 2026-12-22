@@ -22,10 +22,8 @@ printf '%s\n' "$normal" >"$f/sys/base"
 for cmd in awk head grep dd rm cp mv sort flock mkdir readlink basename date dirname ln sleep touch timeout tr tail b2sum mktemp chmod iconv cmp sync mountpoint bash; do
     ln -s "/tools/$cmd" "$f/bin/$cmd"
 done
-printf '%s\n' '#!/usr/bin/bash' 'echo 7.3.6-17-omarchy' >"$f/bin/uname"
-printf '%s\n' '#!/usr/bin/bash' 'echo 620.85.02' >"$f/bin/modinfo"
 printf '%s\n' '#!/usr/bin/bash' 'exit 0' >"$f/bin/systemctl"
-printf '%s\n' '#!/usr/bin/bash' '[[ $1 == verify ]]' >"$f/gc34x"
+printf '%s\n' '#!/usr/bin/bash' '[[ $1 == verify || ( $1 == check-modules && ! -e /sys/stale ) ]]' >"$f/gc34x"
 printf '%s\n' '#!/usr/bin/bash' 'set -eu' '[[ $1 == --esp-path=/boot && $2 == set-oneshot ]]' \
     '[[ ! -e /sys/deny ]] || exit 4' 'target=/sys/firmware/efi/efivars/LoaderEntryOneShot-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f' \
     'if [[ -z $3 ]]; then rm "$target"; else { printf "\\007\\000\\000\\000"; printf "%s\\000" "$3" | iconv -f UTF-8 -t UTF-16LE; } >"$target"; fi' >"$f/bin/bootctl"
@@ -33,7 +31,7 @@ printf '%s\n' '#!/usr/bin/bash' 'set -eu' '[[ $1 == --get-cmdline && $2 == linux
     'declare -A KERNEL_CMDLINE=([default]="$(</sys/base)")' 'file=/etc/limine-entry-tool.d/00-gc34x.conf' \
     'if [[ -f $file ]]; then source "$file"; if [[ -e /sys/drift ]]; then exit 1; fi; fi' \
     'echo "${KERNEL_CMDLINE[default]}"' >"$f/bin/limine-entry-tool"
-chmod +x "$f/gc34x" "$f/bin/"{bootctl,systemctl,uname,modinfo,limine-entry-tool}
+chmod +x "$f/gc34x" "$f/bin/"{bootctl,systemctl,limine-entry-tool}
 box=(bwrap --new-session --unshare-all --die-with-parent --clearenv --uid 0 --gid 0
     --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib /lib64 --symlink usr/bin /bin
     --dev /dev --proc /proc --ro-bind "$f/proc/cmdline" /proc/cmdline --ro-bind "$f/proc/sys/kernel/random/boot_id" /proc/sys/kernel/random/boot_id
@@ -50,6 +48,8 @@ run preview
 mkdir -p "$f/run/early"
 "${box[@]}" /usr/local/lib/systemd/system-generators/gc34x-generator /run/normal /run/early /run/late
 [[ -z $(ls -A "$f/run/early") ]]
+touch "$f/sys/stale"; refuse once; rm "$f/sys/stale"
+[[ ! -e $entry ]]; cmp "$f/original" "$f/boot/limine.conf"
 touch "$entry"; refuse once; rm "$entry"
 touch "$f/sys/deny"; refuse once; cmp "$f/original" "$f/boot/limine.conf"
 rm "$f/sys/deny"; run undo
@@ -66,7 +66,14 @@ rm "$entry"
 awk '/^  cmdline: .*gc34x.enable=1/ {print substr($0,12)}' "$f/boot/limine.conf" >"$f/proc/cmdline"
 grep -Fq "$normal gc34x.enable=1 " "$f/proc/cmdline"
 "${box[@]}" /usr/local/lib/systemd/system-generators/gc34x-generator /run/normal /run/early /run/late
-for unit in ollama display-manager greetd nvidia-persistenced nvidia-powerd; do
+for unit in display-manager greetd; do
+    gate="$f/run/early/$unit.service.d/80-gc34x.conf"
+    grep -Fxq 'After=gc34x-init.service' "$gate"
+    grep -Fxq 'Wants=gc34x-init.service' "$gate"
+    grep -Fxq 'ConditionPathExists=/run/gc34x/desktop' "$gate"
+    if grep -q '^Requires=' "$gate"; then exit 1; fi
+done
+for unit in ollama nvidia-persistenced nvidia-powerd; do
     grep -qx 'Requires=gc34x-init.service' "$f/run/early/$unit.service.d/80-gc34x.conf"
 done
 refuse promote

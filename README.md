@@ -37,21 +37,22 @@ The workaround avoids a suspected trigger; it does not repair firmware or establ
 
 ## Start with inspection, not installation
 
-The **write path is deliberately limited** to one [hardware and boot profile](docs/integration.md). Even the other rear socket can change the topology. If it doesn't match, use this as a reference, **not** a script to force onto your device.
+The **write path is deliberately limited** to one [hardware and boot profile](docs/integration.md). The tool detects either rear Thunderbolt 5 socket and accepts only its reviewed PCI chain. The AMD USB4 ports are not supported. If it doesn't match, use this as a reference, **not** a script to force onto your device.
 
 ```bash
 git clone https://github.com/Jabbslad/gc34x-linux.git
 cd gc34x-linux
 # Read the scripts before running privileged commands.
 make test                    # synthetic PCI/EFI fixtures; run as a normal user
-sudo ./src/gc34x status      # read-only inventory; no NVML or driver load
+sudo ./src/gc34x check-modules  # check module builds against the running kernel
+sudo ./src/gc34x status         # read-only inventory; no NVML or driver load
 ```
 
 `status` prints the two link registers plus hardware error status and BAR ranges. `verify` is a stricter, read-only check for an already-initialized GPU. Neither command changes PCI settings. Do not query an already lost GPU. On unfamiliar hardware the tool refuses the profile rather than guessing a different device.
 
 ## Boot integration
 
-Prerequisites: Arch/Omarchy with the exact reference setup, Bash, GNU core utilities, util-linux, pciutils, systemd/udev, kmod, the matching NVIDIA utilities, a C compiler and Make. Tests require Bubblewrap and unprivileged user namespaces. `make` also needs a recent NVIDIA `nvml.h` with the PowerMizer API and `libnvidia-ml.so` (default include path `/opt/cuda/include`; override `NVML_INCLUDE`).
+Prerequisites: Arch/Omarchy with the reference hardware and [compatible kernel modules](docs/integration.md#kernel-compatibility), Bash, GNU core utilities, util-linux, pciutils, systemd/udev, kmod, the matching NVIDIA utilities, a C compiler and Make. Tests require Bubblewrap and unprivileged user namespaces. `make` also needs a recent NVIDIA `nvml.h` with the PowerMizer API and `libnvidia-ml.so` (default include path `/opt/cuda/include`; override `NVML_INCLUDE`).
 
 ```bash
 make
@@ -62,7 +63,7 @@ sudo /usr/local/sbin/gc34x-boot preview
 
 **Stop here to review.** Installation places inert, checksum-tracked files on disk. It does not activate the service, select a boot, change firmware or touch the live link. The generator is inactive without the opt-in kernel argument. No user login hook or timer is installed.
 
-[One-shot trial, verification and optional promotion →](docs/integration.md) · [Cancel, roll back and uninstall →](docs/recovery.md)
+[One-shot trial, verification and optional promotion →](docs/integration.md) · [Upgrade an existing installation →](docs/integration.md#in-place-runtime-upgrade) · [Cancel, roll back and uninstall →](docs/recovery.md)
 
 In the experimental entry the sequence is:
 
@@ -71,7 +72,7 @@ In the experimental entry the sequence is:
 3. Set Target Link Speed and Hardware Autonomous Speed Disable (HASD) on the dock port and GPU, **before** NVIDIA binds. Verify each readback with a bounded 50 ms bridge observer.
 4. Load stock modules, provision the usual device nodes, enable persistence, then load HDA and recheck. Confirm Adaptive P8 before allowing dependent services to proceed. No post-bind policy writes or automatic retries.
 
-If the service fails, the experimental desktop may not start. For a separate trial or promoted entry, the ordinary Omarchy entry is the recovery route. The optional [single-entry mode](docs/integration.md#single-entry-mode) instead puts the same flags on `linux-omarchy` and removes the separate entry. In that mode **there is no ordinary unmodified menu entry**. Read the [single-entry recovery instructions](docs/recovery.md#single-entry-recovery) first. Never try to undo a partially configured link live.
+A safe refusal during the initial read-only preflight can admit the host AMD desktop without declaring GPU readiness. The service stays failed and GPU clients remain gated. If isolation cannot be confirmed, or initialization has entered a write phase, the desktop stays blocked. For a separate trial or promoted entry, the ordinary Omarchy entry is the recovery route. The optional [single-entry mode](docs/integration.md#single-entry-mode) instead puts the same flags on `linux-omarchy` and removes the separate entry. In that mode **there is no ordinary unmodified menu entry**. Read the [single-entry recovery instructions](docs/recovery.md#single-entry-recovery) first. Never try to undo a partially configured link live.
 
 ## Scope and credit
 

@@ -2,6 +2,8 @@
 
 **If you cannot get to the normal boot menu without this GPU, do not arm the trial.** Have a host-connected keyboard, display, a tested independent remote login and your disk recovery credentials. A hardware lock can stop networking as well. This is a hardware-specific workaround, not a recovery guarantee.
 
+If the AMD desktop starts but the GPU is unavailable, check `journalctl -b -u gc34x-init.service` and `sudo cat /run/gc34x/desktop`. An `amd-only` result means the preflight refused initialization before hardware changes. Save work and use cold recovery; do not hot-plug, retry initialization or load NVIDIA from that session. A missing desktop receipt after a failed boot is not permission to bypass the gate.
+
 ## Cancel before boot
 
 ```bash

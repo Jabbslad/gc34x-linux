@@ -43,8 +43,8 @@ static uint32_t reg(int fd, off_t off, int size)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2 || strcmp(argv[1], "0000:95:00.0")) {
-        fputs("Expected the GC34X downstream port 0000:95:00.0\n", stderr);
+    if (argc != 2 || (strcmp(argv[1], "0000:95:00.0") && strcmp(argv[1], "0000:6a:00.0"))) {
+        fputs("Expected a reviewed GC34X downstream port\n", stderr);
         return 1;
     }
     char path[80];

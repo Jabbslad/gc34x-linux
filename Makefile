@@ -17,7 +17,8 @@ build/idle-check: src/idle-check.c | build
 
 test: build/port-watch
 	@for f in src/gc34x src/gc34x-boot systemd/gc34x-generator install.sh tests/*.sh; do bash -n "$$f" || exit 1; done
-	bash tests/integration.sh
+	bash tests/integration.sh 0-3
+	bash tests/integration.sh 0-1
 	bash tests/boot.sh
 	bash tests/install.sh
 

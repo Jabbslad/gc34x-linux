@@ -2,16 +2,21 @@
 #define _POSIX_C_SOURCE 200809L
 #include <nvml.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #define TRY(expr) do { nvmlReturn_t rc = (expr); if (rc != NVML_SUCCESS) { \
     fprintf(stderr, "%s: %s\n", #expr, nvmlErrorString(rc)); return 1; } } while (0)
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc != 2 || (strcmp(argv[1], "0000:96:00.0") && strcmp(argv[1], "0000:6b:00.0"))) {
+        fputs("Expected a reviewed GC34X GPU address\n", stderr);
+        return 1;
+    }
     nvmlDevice_t dev;
     TRY(nvmlInit_v2());
-    TRY(nvmlDeviceGetHandleByPciBusId_v2("0000:96:00.0", &dev));
+    TRY(nvmlDeviceGetHandleByPciBusId_v2(argv[1], &dev));
     for (int i=0; i<3; ++i) {
         unsigned int graphics, memory, watts_mw, gen, width, replay;
         nvmlEnableState_t persistence;

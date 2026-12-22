@@ -9,5 +9,13 @@ export PATH=/usr/bin:/bin LC_ALL=C
 for unit in display-manager greetd ollama nvidia-persistenced nvidia-powerd; do
     dir="$2/$unit.service.d"
     mkdir -p "$dir"
-    printf '[Unit]\nRequires=gc34x-init.service\nAfter=gc34x-init.service\n' >"$dir/80-gc34x.conf"
+    {
+        printf '[Unit]\nAfter=gc34x-init.service\n'
+        case $unit in
+            display-manager|greetd)
+                # No receipt on interruption, unsafe failure or partial write.
+                printf 'Wants=gc34x-init.service\nConditionPathExists=/run/gc34x/desktop\n' ;;
+            *) printf 'Requires=gc34x-init.service\n' ;;
+        esac
+    } >"$dir/80-gc34x.conf"
 done

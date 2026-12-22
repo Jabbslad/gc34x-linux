@@ -57,9 +57,9 @@ replace() {
 }
 platform() {
     [[ $(</sys/class/dmi/id/board_name) == SHWSA && $(</sys/class/dmi/id/bios_version) == 1.13 ]] || fail 'unexpected hardware'
-    [[ $(uname -r) == 7.3.6-17-omarchy && $(modinfo -F version nvidia) == 620.85.02 ]] || fail 'unreviewed kernel or NVIDIA version'
     cmp -s /boot/EFI/limine/limine_x64.efi /usr/share/limine/BOOTX64.EFI || fail 'different Limine EFI loader'
     [[ -f /etc/systemd/system/gc34x-init.service && -x /usr/local/lib/systemd/system-generators/gc34x-generator && -x /usr/local/sbin/gc34x ]] || fail 'install the integration first'
+    /usr/local/sbin/gc34x check-modules
 }
 ready() {
     platform
